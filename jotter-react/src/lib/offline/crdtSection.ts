@@ -20,6 +20,7 @@ import { supabase } from '@/lib/supabase';
 import { SupabaseYjsProvider } from './supabaseYjsProvider';
 import { bytesToBase64, base64ToBytes } from './base64';
 import { isOnline } from './onlineStatus';
+import { SEED_ORIGIN, SNAPSHOT_ORIGIN, seedDoc } from './crdtOrigins';
 
 export interface CrdtHandle {
   doc: Y.Doc;
@@ -74,7 +75,8 @@ function createEntry(section: NoteSection, plainSeed: boolean): Entry {
       // Legacy section (no ydoc yet): seed plain content for code so nothing's blank.
       // Wysiwyg seeds through the TipTap editor. Only when nothing else populated the doc.
       if (plainSeed && text.length === 0 && section.content) {
-        text.insert(0, section.content);
+        const seed = section.content;
+        seedDoc(doc, () => text.insert(0, seed));
       }
       resolve();
     });
@@ -94,7 +96,7 @@ const SERVER_SNAPSHOT_TIMEOUT_MS = 3000;
 function applySnapshot(doc: Y.Doc, snapshot: string | null | undefined): void {
   if (!snapshot) return;
   try {
-    Y.applyUpdate(doc, base64ToBytes(snapshot));
+    Y.applyUpdate(doc, base64ToBytes(snapshot), SNAPSHOT_ORIGIN);
   } catch {
     /* corrupt snapshot — ignore; the local doc stays as it is */
   }
@@ -123,6 +125,31 @@ async function fetchServerSnapshot(sectionId: string): Promise<string | null> {
  */
 export async function mergeServerSnapshot(handle: CrdtHandle, sectionId: string): Promise<void> {
   applySnapshot(handle.doc, await fetchServerSnapshot(sectionId));
+}
+
+/**
+ * Call `cb` whenever this device edits the section's document. Skipped: updates that arrive
+ * from elsewhere (live peers, the local IndexedDB load, a merged server snapshot), which are
+ * already saved where they came from, and the first-open seed from legacy `content`.
+ * Returns an unsubscribe function.
+ */
+export function subscribeLocalEdits(sectionId: string, cb: () => void): () => void {
+  const entry = registry.get(sectionId);
+  if (!entry) return () => {};
+  const { doc } = entry.handle;
+  const onUpdate = (_update: Uint8Array, origin: unknown) => {
+    if (
+      origin === entry.provider ||
+      origin === entry.persistence ||
+      origin === SNAPSHOT_ORIGIN ||
+      origin === SEED_ORIGIN
+    ) {
+      return;
+    }
+    cb();
+  };
+  doc.on('update', onUpdate);
+  return () => doc.off('update', onUpdate);
 }
 
 /** The current document state as a base64 snapshot, for persisting to note_section.ydoc. */

@@ -41,9 +41,6 @@ test.describe('CRDT wysiwyg editor', () => {
       expect(before).not.toBe('seed'); // an edit registered
       expect(before.length).toBeGreaterThan('seed'.length);
 
-      // The edit hasn't been published to the server.
-      expect(await fetchSectionContent(page, sectionId)).toBe('<p>seed</p>');
-
       // Durability: after a reload (no save), the local CRDT store rehydrates the exact doc.
       await page.reload();
       await expect.poll(() => editorText(page)).toBe(before);
@@ -53,6 +50,68 @@ test.describe('CRDT wysiwyg editor', () => {
       await expect
         .poll(() => fetchSectionContent(page, sectionId), { timeout: 10000 })
         .not.toBe('<p>seed</p>');
+    } finally {
+      await cleanup(page, tree.collectionId);
+    }
+  });
+
+  test('typing into a new note autosaves it to the server without Save', async ({ page }) => {
+    // The lost-note bug: a fresh note typed into and never saved stayed empty on the server,
+    // so it looked blank on every other device. Autosave must publish it on its own.
+    await gotoAppForSeeding(page);
+    const tree = await seedTree(page, {
+      collectionName: 'e2e-crdt-autosave',
+      sections: [{ type: 'wysiwyg', content: '', sequence: 10 }]
+    });
+    const sectionId = tree.sections[0].id;
+
+    try {
+      await page.goto(`/app/sections/${sectionId}`);
+      await expect(page.getByTestId('wysiwyg-content')).toBeVisible();
+
+      await page.getByTestId('wysiwyg-content').click();
+      await page.keyboard.type('meeting notes', { delay: 60 });
+      await expect.poll(() => editorText(page)).not.toBe('');
+
+      // No Save, no close: the editor stays open while the edit reaches Postgres.
+      await expect
+        .poll(() => fetchSectionContent(page, sectionId), { timeout: 15000 })
+        .toMatch(/meeting|notes/);
+      await expect(page.getByTestId('editor-shell')).toBeVisible();
+
+      // Closing from the menu keeps the note (it isn't empty) and keeps its content.
+      await page.getByTestId('editor-menu').click();
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(page.getByTestId('editor-shell')).toHaveCount(0);
+      expect(await fetchSectionContent(page, sectionId)).toMatch(/meeting|notes/);
+    } finally {
+      await cleanup(page, tree.collectionId);
+    }
+  });
+
+  test('opening an older note without typing does not autosave it', async ({ page }) => {
+    // A legacy note (HTML, no CRDT snapshot) is seeded into the editor on open. That seed
+    // isn't an edit: autosaving it would bump updated_at and reorder the recent feed.
+    await gotoAppForSeeding(page);
+    const tree = await seedTree(page, {
+      collectionName: 'e2e-crdt-noautosave',
+      sections: [{ type: 'wysiwyg', content: '<p>old note</p>', sequence: 10 }]
+    });
+    const sectionId = tree.sections[0].id;
+    const updatedAt = () =>
+      page.evaluate(async (sid) => {
+        const sb = (window as unknown as { __SUPABASE_CLIENT__: any }).__SUPABASE_CLIENT__;
+        const { data } = await sb.from('note_section').select('updated_at').eq('id', sid).single();
+        return data?.updated_at as string;
+      }, sectionId);
+
+    try {
+      const before = await updatedAt();
+      await page.goto(`/app/sections/${sectionId}`);
+      await expect(page.getByTestId('wysiwyg-content')).toContainText('old note');
+      // Past the autosave debounce, with nothing typed.
+      await page.waitForTimeout(3000);
+      expect(await updatedAt()).toBe(before);
     } finally {
       await cleanup(page, tree.collectionId);
     }

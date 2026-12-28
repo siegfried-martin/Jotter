@@ -149,7 +149,7 @@ test.describe('mobile section editor', () => {
       const panel = page.getByTestId('editor-menu-panel');
       await expect(panel.getByTestId('filing-collection')).toBeVisible();
       await expect(panel.getByRole('button', { name: 'Copy as Markdown' })).toBeVisible();
-      await expect(panel.getByRole('button', { name: 'Close without saving' })).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
       await menu.click();
       await expect(panel).toHaveCount(0);
 

@@ -81,8 +81,16 @@ export function useUpdateSection() {
     networkMode: 'always',
     // Offline-aware: parks the write in the durable outbox when there's no connection and
     // resolves to null (the optimistic cache stands; it syncs on reconnect).
-    mutationFn: ({ id, updates }: { id: string; containerId: string; updates: SectionUpdates }) =>
-      saveUpdate(id, updates),
+    // `silent` skips the "saved offline" toast, for background saves (editor autosave).
+    mutationFn: ({
+      id,
+      updates
+    }: {
+      id: string;
+      containerId: string;
+      updates: SectionUpdates;
+      silent?: boolean;
+    }) => saveUpdate(id, updates),
     onMutate: async ({ id, containerId, updates }) => {
       await qc.cancelQueries({ queryKey: queryKeys.sections(containerId) });
       const prev = qc.getQueryData<NoteSection[]>(queryKeys.sections(containerId));
@@ -111,10 +119,10 @@ export function useUpdateSection() {
       if (ctx?.prevSection) qc.setQueryData(queryKeys.section(id), ctx.prevSection);
       if (ctx?.prevRecent) qc.setQueryData(queryKeys.recentSections(), ctx.prevRecent);
     },
-    onSuccess: (updated, { containerId }) => {
+    onSuccess: (updated, { containerId, silent }) => {
       if (!updated) {
         // Queued offline — optimistic state stands; the outbox syncs it on reconnect.
-        showToast('Saved offline — will sync when you reconnect');
+        if (!silent) showToast('Saved offline — will sync when you reconnect');
         return;
       }
       qc.setQueryData<NoteSection[]>(queryKeys.sections(containerId), (old) =>

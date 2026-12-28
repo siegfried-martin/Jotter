@@ -73,9 +73,6 @@ test.describe('Markdown section', () => {
       await page.keyboard.type('XYZ123', { delay: 50 });
       await expect(page.locator('.cm-content')).toContainText('XYZ123');
 
-      // Server still holds only the seed — the edit hasn't been published.
-      expect(await fetchSectionContent(page, sectionId)).toBe('seed');
-
       // Reload without saving: the edit rehydrates from the local CRDT store.
       await page.reload();
       await expect(page.locator('.cm-content')).toContainText('XYZ123');

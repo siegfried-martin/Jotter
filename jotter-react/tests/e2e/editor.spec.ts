@@ -80,7 +80,7 @@ test.describe('section editor', () => {
       await expect(page.getByPlaceholder('Untitled section')).toBeVisible();
 
       await page.getByTestId('editor-menu').click();
-      await page.getByRole('button', { name: 'Close without saving' }).click();
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(page.getByTestId('section-card')).toHaveCount(0);
       await expect(page.getByText('No sections yet. Add one above.')).toBeVisible();
     } finally {
