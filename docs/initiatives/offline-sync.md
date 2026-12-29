@@ -64,6 +64,18 @@ Additive and lazy — the existing `content` column stays:
    (no app server) → live collab + awareness. ydoc is base64 text in Postgres as the
    shared seed source. (`29245a8`)
 
+6. ✅ **Autosave for the CRDT types** (2026-12-27): edits reach the server while you type,
+   not only on Save. A note typed on one device and never saved stayed empty in Postgres
+   (only the local `y-indexeddb` copy held it), so it looked blank on every other device and
+   was deleted from one as empty. Now each local edit arms a debounce (1.5 s idle, 10 s max
+   during a long burst) that merges the server snapshot and writes `content` + `ydoc`
+   through the normal offline-aware save (`silent`, no toast). Hiding the tab, closing the
+   page, or leaving the editor flushes whatever is pending, and so does the menu's Close
+   (renamed from "Close without saving" for these types). Updates from peers, the
+   IndexedDB load, merged snapshots and the first-open legacy seed
+   (`crdtOrigins.ts` → `SEED_ORIGIN`) don't count as edits, so opening an older note doesn't
+   bump `updated_at`. The LWW types are unchanged (Save only).
+
 ## Known limitations / follow-ups
 
 - **Legacy seed duplication (narrow):** two clients first-opening a pre-CRDT section (no

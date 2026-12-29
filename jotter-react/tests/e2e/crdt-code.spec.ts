@@ -33,9 +33,6 @@ test.describe('CRDT code editor', () => {
       await page.keyboard.type('XYZ123', { delay: 60 });
       await expect(page.locator('.cm-content')).toContainText('XYZ123');
 
-      // Server still has only the seed — the edit hasn't been published.
-      expect(await fetchSectionContent(page, sectionId)).toBe('seed');
-
       // Reload without saving: the edit must rehydrate from the local CRDT store.
       await page.reload();
       await expect(page.locator('.cm-content')).toContainText('XYZ123');

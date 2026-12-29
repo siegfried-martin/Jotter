@@ -36,9 +36,16 @@ import {
   destroyCrdtStore,
   encodeDocState,
   mergeServerSnapshot,
+  subscribeLocalEdits,
   type CrdtHandle
 } from '@/lib/offline/crdtSection';
 import { isSectionEmpty, isWysiwygEmpty } from '@/lib/util/sectionContent';
+
+// Autosave for the CRDT types: publish to the server once typing pauses, and at least this
+// often during a long burst. Local durability (y-indexeddb) is instant either way; this is
+// what makes the edit visible on other devices without a Save.
+const AUTOSAVE_IDLE_MS = 1500;
+const AUTOSAVE_MAX_WAIT_MS = 10_000;
 
 const TYPE_TITLE: Record<NoteSection['type'], string> = {
   code: 'Code',
@@ -357,28 +364,110 @@ function SectionEditorPage({
       .catch(() => showToast('Copy failed'));
   const downloadCsvNow = () => showToast(downloadCsv(liveSection()));
 
+  // Write to the server. Editing a section you don't own joins you to it first (idempotent /
+  // no-op if you already can write); skipped offline, where the save queues. Throws on failure.
+  async function persist(updates: Partial<CreateNoteSection>, silent = false) {
+    if (user && section.user_id !== user.id && isOnline()) {
+      await SectionService.openSharedSection(section.id);
+    }
+    await update.mutateAsync({ id: section.id, containerId, updates, silent });
+  }
+
   // The actual write + close. CRDT merge handles concurrent edits for code/wysiwyg; LWW
   // types (checklist/diagram) are guarded by the conflict pre-check in saveAndClose.
   async function performSave(updates: Partial<CreateNoteSection>) {
     try {
-      // Guarantee write access first: editing a section you don't own joins you to it
-      // (idempotent / no-op if you already can write). Skipped offline — the save queues.
-      if (user && section.user_id !== user.id && isOnline()) {
-        await SectionService.openSharedSection(section.id);
-      }
-      await update.mutateAsync({ id: section.id, containerId, updates });
+      await persist(updates);
+      dirty.current = false;
       clearDraft(section.id);
       onClose();
     } catch (e) {
       console.error('Failed to save section:', e);
+      closing.current = false;
       setSaving(false);
     }
   }
+
+  // --- Autosave (CRDT types) ---------------------------------------------------------------
+  // Without it, a CRDT edit stayed on this device until Save: closing the tab or walking away
+  // left the server row empty, so the note looked blank everywhere else (and could be deleted
+  // from another device as empty). Each local edit marks the doc dirty and (re)arms a debounce;
+  // saves run one at a time; and leaving the page or the editor flushes what's pending.
+  const dirty = useRef(false);
+  // Set once Save/Close begins: autosave stands down so it can't race the final save, or
+  // write to a section that Close is deleting as empty.
+  const closing = useRef(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const maxTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+
+  function clearAutosaveTimers() {
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    if (maxTimer.current) clearTimeout(maxTimer.current);
+    idleTimer.current = null;
+    maxTimer.current = null;
+  }
+
+  // Queue a background save of the current doc if it has unsaved local edits. Resolves when
+  // every queued save has settled; a failed save re-marks the doc dirty for the next attempt.
+  const flushEdits = useCallbackRef((): Promise<void> => {
+    if (!handle || !dirty.current) return saveChain.current;
+    dirty.current = false;
+    const h = handle;
+    saveChain.current = saveChain.current.then(async () => {
+      try {
+        // Fold in ops that reached the server meanwhile — the save writes our whole doc.
+        if (isOnline()) await mergeServerSnapshot(h, section.id);
+        await persist(buildUpdates(), true);
+      } catch (e) {
+        dirty.current = true;
+        console.error('Autosave failed:', e);
+      }
+    });
+    return saveChain.current;
+  });
+
+  const autosave = useCallbackRef(() => {
+    clearAutosaveTimers();
+    if (closing.current) return;
+    void flushEdits();
+  });
+
+  useEffect(() => {
+    // After `ready`: the code/markdown first-open seed has run by then (it's skipped anyway).
+    if (!handle || !crdtReady) return;
+    const unsubscribe = subscribeLocalEdits(section.id, () => {
+      if (closing.current) return;
+      dirty.current = true;
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+      idleTimer.current = setTimeout(autosave, AUTOSAVE_IDLE_MS);
+      if (!maxTimer.current) maxTimer.current = setTimeout(autosave, AUTOSAVE_MAX_WAIT_MS);
+    });
+    // Tab hidden / closed / app backgrounded: publish now; the page may never come back.
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') autosave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', autosave);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', autosave);
+      // Leaving the editor some other way (browser back, a link): publish what's pending.
+      autosave();
+    };
+    // section.id is stable for the editor's lifetime (keyed by it upstream).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handle, crdtReady]);
 
   // Save & close (back button, Escape, Ctrl/Cmd+S).
   const saveAndClose = useCallbackRef(async () => {
     if (saving || conflict) return;
     setSaving(true);
+    // Take over from autosave: let an in-flight save land, then write the final state below.
+    closing.current = true;
+    clearAutosaveTimers();
+    await saveChain.current;
     // CRDT types: fold in whatever reached the server since we opened (the save writes our
     // whole doc as the shared snapshot, so un-merged remote ops would be lost).
     if (handle && isOnline()) await mergeServerSnapshot(handle, section.id);
@@ -395,6 +484,7 @@ function SectionEditorPage({
       if (current && current.updated_at !== baseUpdatedAt.current) {
         pendingUpdates.current = updates;
         setConflict(current);
+        closing.current = false;
         setSaving(false);
         return;
       }
@@ -441,9 +531,14 @@ function SectionEditorPage({
   });
 
   // Cancel: a section that was never given content gets deleted. For string-based types we
-  // also revert (the draft was never persisted). CRDT edits are already durable locally, so
-  // Cancel just closes without publishing them to the server (they flush on a later Save).
+  // also revert (the draft was never persisted). CRDT types autosave, so Cancel publishes any
+  // edit still pending and closes; there is nothing to revert.
   const cancel = useCallbackRef(async () => {
+    if (saving) return;
+    closing.current = true;
+    clearAutosaveTimers();
+    // Let an in-flight autosave land first, so it can't write to a section deleted below.
+    await saveChain.current;
     // Emptiness from the *current* doc: code from its Y.Text, wysiwyg from the live HTML,
     // others from the (saved) section.
     const emptyNow =
@@ -459,6 +554,8 @@ function SectionEditorPage({
       } catch (e) {
         console.error('Failed to delete empty section:', e);
       }
+    } else if (isCrdt) {
+      await flushEdits();
     }
     clearDraft(section.id);
     onClose();

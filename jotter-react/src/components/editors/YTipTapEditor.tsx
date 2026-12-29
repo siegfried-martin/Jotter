@@ -9,6 +9,7 @@ import type { Awareness } from 'y-protocols/awareness';
 import { useCallbackRef } from '@/lib/util/useCallbackRef';
 import { richTextExtensions } from './richTextExtensions';
 import { isWysiwygEmpty } from '@/lib/util/sectionContent';
+import { seedDoc } from '@/lib/offline/crdtOrigins';
 import './tiptap-editor.css';
 
 // Guard the one-time HTML seed against React StrictMode's double mount (both mounts share
@@ -68,7 +69,10 @@ export function YTipTapEditor({
     const guid = fragment.doc?.guid ?? '';
     if (fragment.length === 0 && initial && initial.trim() && !seededDocs.has(guid)) {
       seededDocs.add(guid);
-      editor.commands.setContent(initial, { emitUpdate: false });
+      // Tagged as the seed so autosave doesn't treat merely opening an older note as an edit.
+      const seed = () => editor.commands.setContent(initial, { emitUpdate: false });
+      if (fragment.doc) seedDoc(fragment.doc, seed);
+      else seed();
     }
     // Seed the modal's materialized content with the current doc state.
     const html = editor.getHTML();

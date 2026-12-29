@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import type { NoteSection } from '@/lib/types';
 import { SectionFiling } from '@/components/sections/SectionFiling';
 import { usePinchZoom } from '@/lib/util/usePinchZoom';
+import { isCrdtType } from '@/lib/offline/sectionTrack';
 
 // Editors with no zoom of their own get pinch-to-zoom from the shell. Diagram (Excalidraw),
 // table (Univer) and timeline (vis-timeline) already pinch/zoom natively.
@@ -45,7 +46,7 @@ function MoreIcon() {
 /**
  * The section editor's chrome, at every screen size: a full-screen page with a single slim
  * top bar — back (= save & close), the title, and a ⋮ menu holding filing, copy actions, and
- * close-without-saving. Everything else goes to the editor body.
+ * close (without saving, for the types that don't autosave). Everything else goes to the editor body.
  */
 export function EditorShell({
   section,
@@ -145,7 +146,8 @@ export function EditorShell({
                 disabled={saving}
                 className="block w-full border-t border-slate-100 px-4 py-3 text-left text-sm text-red-600 hover:bg-red-50 active:bg-red-50 disabled:opacity-50"
               >
-                Close without saving
+                {/* Text-like (CRDT) types autosave, so closing keeps every edit. */}
+                {isCrdtType(section.type) ? 'Close' : 'Close without saving'}
               </button>
             </div>
           )}
